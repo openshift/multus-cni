@@ -144,6 +144,10 @@ Only one option is necessary to configure this functionality:
 
 *NOTE*: If `readinessindicatorfile` is unset, or is an empty string, this functionality will be disabled, and is disabled by default.
 
+### Live Network Configuration on ADD
+
+ADD reads the latest Pod network selections before loading annotation-based delegates, so it observes network annotations patched by a DRA driver's NodePrepareResources call before ADD begins. In thick mode, this refresh reads the Pod directly from the API; NetworkAttachmentDefinitions and Pod UID recovery continue to use informer caches where applicable.
+
 
 ### Logging
 
