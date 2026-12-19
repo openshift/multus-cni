@@ -38,7 +38,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/transport"
 	"k8s.io/client-go/util/certificate"
-	"k8s.io/klog"
+	"k8s.io/klog/v2"
 
 	netclient "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/client/clientset/versioned"
 	"gopkg.in/k8snetworkplumbingwg/multus-cni.v4/pkg/logging"
@@ -201,7 +201,7 @@ func PerNodeK8sClient(nodeName, bootstrapKubeconfigFile string, certDuration tim
 
 	// Remove certs left behind by earlier rotations (before this cleanup existed).
 	if cleanErr := cleanupStaleCertFiles(certDir, certNamePrefix); cleanErr != nil {
-		logging.Errorf("failed to cleanup stale cert files in %s: %v", certDir, cleanErr)
+		klog.ErrorS(cleanErr, "failed to cleanup stale cert files", "certDir", certDir)
 	}
 
 	return newClientInfo(config)

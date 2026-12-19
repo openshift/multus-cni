@@ -16,13 +16,13 @@ package k8sclient
 
 import (
 	"crypto/tls"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"k8s.io/client-go/util/certificate"
-
-	"gopkg.in/k8snetworkplumbingwg/multus-cni.v4/pkg/logging"
+	"k8s.io/klog/v2"
 )
 
 // cleaningFileStore wraps certificate.FileStore and removes unreferenced
@@ -38,10 +38,10 @@ type cleaningFileStore struct {
 func (s *cleaningFileStore) Update(certData, keyData []byte) (*tls.Certificate, error) {
 	cert, err := s.FileStore.Update(certData, keyData)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to update certificate store: %w", err)
 	}
 	if cleanErr := cleanupStaleCertFiles(s.certDir, s.prefix); cleanErr != nil {
-		logging.Errorf("failed to cleanup stale cert files in %s: %v", s.certDir, cleanErr)
+		klog.ErrorS(cleanErr, "failed to cleanup stale cert files", "certDir", s.certDir)
 	}
 	return cert, nil
 }
@@ -55,7 +55,7 @@ func cleanupStaleCertFiles(certDir, pairNamePrefix string) error {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return err
+		return fmt.Errorf("failed to list certificate directory %s: %w", certDir, err)
 	}
 
 	keep := map[string]struct{}{}
@@ -91,10 +91,10 @@ func cleanupStaleCertFiles(certDir, pairNamePrefix string) error {
 			continue
 		}
 		if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
-			logging.Errorf("failed to remove stale cert file %s: %v", fullPath, err)
+			klog.ErrorS(err, "failed to remove stale cert file", "path", fullPath)
 			continue
 		}
-		logging.Verbosef("removed stale cert file %s", fullPath)
+		klog.V(4).InfoS("removed stale cert file", "path", fullPath)
 	}
 	return nil
 }
