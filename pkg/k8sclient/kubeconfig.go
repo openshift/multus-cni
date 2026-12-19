@@ -146,9 +146,15 @@ func PerNodeK8sClient(nodeName, bootstrapKubeconfigFile string, certDuration tim
 		return kubernetes.NewForConfig(cfg)
 	}
 
-	certificateStore, err := certificate.NewFileStore(certNamePrefix, certDir, certDir, "", "")
+	fileStore, err := certificate.NewFileStore(certNamePrefix, certDir, certDir, "", "")
 	if err != nil {
 		return nil, logging.Errorf("failed to initialize the certificate store: %v", err)
+	}
+	// Wrap FileStore so each rotation also removes unreferenced timestamped PEMs.
+	certificateStore := &cleaningFileStore{
+		FileStore: fileStore,
+		certDir:   certDir,
+		prefix:    certNamePrefix,
 	}
 
 	certManager, err := certificate.NewManager(&certificate.Config{
@@ -192,6 +198,11 @@ func PerNodeK8sClient(nodeName, bootstrapKubeconfigFile string, certDuration tim
 		return nil, logging.Errorf("certificate was not signed, last cert store err: %v err: %v", storeErr, err)
 	}
 	logging.Verbosef("Certificate found!")
+
+	// Remove certs left behind by earlier rotations (before this cleanup existed).
+	if cleanErr := cleanupStaleCertFiles(certDir, certNamePrefix); cleanErr != nil {
+		logging.Errorf("failed to cleanup stale cert files in %s: %v", certDir, cleanErr)
+	}
 
 	return newClientInfo(config)
 }
