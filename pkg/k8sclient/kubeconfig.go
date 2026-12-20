@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -38,7 +39,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/transport"
 	"k8s.io/client-go/util/certificate"
-	"k8s.io/klog"
+	"k8s.io/klog/v2"
 
 	netclient "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/client/clientset/versioned"
 	"gopkg.in/k8snetworkplumbingwg/multus-cni.v4/pkg/logging"
@@ -146,9 +147,19 @@ func PerNodeK8sClient(nodeName, bootstrapKubeconfigFile string, certDuration tim
 		return kubernetes.NewForConfig(cfg)
 	}
 
-	certificateStore, err := certificate.NewFileStore(certNamePrefix, certDir, certDir, "", "")
+	absCertDir, err := filepath.Abs(certDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve certificate directory %s: %w", certDir, err)
+	}
+	fileStore, err := certificate.NewFileStore(certNamePrefix, absCertDir, absCertDir, "", "")
 	if err != nil {
 		return nil, logging.Errorf("failed to initialize the certificate store: %v", err)
+	}
+	// Wrap FileStore so each rotation also removes unreferenced timestamped PEMs.
+	certificateStore := &cleaningFileStore{
+		FileStore: fileStore,
+		certDir:   absCertDir,
+		prefix:    certNamePrefix,
 	}
 
 	certManager, err := certificate.NewManager(&certificate.Config{
@@ -192,6 +203,10 @@ func PerNodeK8sClient(nodeName, bootstrapKubeconfigFile string, certDuration tim
 		return nil, logging.Errorf("certificate was not signed, last cert store err: %v err: %v", storeErr, err)
 	}
 	logging.Verbosef("Certificate found!")
+
+	// Remove certs left behind by earlier rotations (before this cleanup existed).
+	// Serialize with cleaningFileStore.Update so we cannot delete a PEM mid-rotation.
+	certificateStore.cleanupLocked()
 
 	return newClientInfo(config)
 }
