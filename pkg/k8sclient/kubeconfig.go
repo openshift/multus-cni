@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -146,14 +147,18 @@ func PerNodeK8sClient(nodeName, bootstrapKubeconfigFile string, certDuration tim
 		return kubernetes.NewForConfig(cfg)
 	}
 
-	fileStore, err := certificate.NewFileStore(certNamePrefix, certDir, certDir, "", "")
+	absCertDir, err := filepath.Abs(certDir)
+	if err != nil {
+		return nil, logging.Errorf("failed to resolve certificate directory %s: %v", certDir, err)
+	}
+	fileStore, err := certificate.NewFileStore(certNamePrefix, absCertDir, absCertDir, "", "")
 	if err != nil {
 		return nil, logging.Errorf("failed to initialize the certificate store: %v", err)
 	}
 	// Wrap FileStore so each rotation also removes unreferenced timestamped PEMs.
 	certificateStore := &cleaningFileStore{
 		FileStore: fileStore,
-		certDir:   certDir,
+		certDir:   absCertDir,
 		prefix:    certNamePrefix,
 	}
 
@@ -200,9 +205,8 @@ func PerNodeK8sClient(nodeName, bootstrapKubeconfigFile string, certDuration tim
 	logging.Verbosef("Certificate found!")
 
 	// Remove certs left behind by earlier rotations (before this cleanup existed).
-	if cleanErr := cleanupStaleCertFiles(certDir, certNamePrefix); cleanErr != nil {
-		klog.ErrorS(cleanErr, "failed to cleanup stale cert files", "certDir", certDir)
-	}
+	// Serialize with cleaningFileStore.Update so we cannot delete a PEM mid-rotation.
+	certificateStore.cleanupLocked()
 
 	return newClientInfo(config)
 }

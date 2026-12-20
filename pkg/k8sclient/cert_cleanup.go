@@ -19,11 +19,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 
 	"k8s.io/client-go/util/certificate"
 	"k8s.io/klog/v2"
 )
+
+// client-go FileStore names rotated pairs with time.Now().Format("2006-01-02-15-04-05").
+var certTimestampRE = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$`)
 
 // cleaningFileStore wraps certificate.FileStore and removes unreferenced
 // timestamped PEM files after each successful Update. client-go's FileStore
@@ -33,9 +38,13 @@ type cleaningFileStore struct {
 	certificate.FileStore
 	certDir string
 	prefix  string
+	mu      sync.Mutex
 }
 
 func (s *cleaningFileStore) Update(certData, keyData []byte) (*tls.Certificate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	cert, err := s.FileStore.Update(certData, keyData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update certificate store: %w", err)
@@ -46,10 +55,26 @@ func (s *cleaningFileStore) Update(certData, keyData []byte) (*tls.Certificate, 
 	return cert, nil
 }
 
+// cleanupLocked removes unreferenced PEMs while holding the store mutex so
+// startup cleanup cannot race an in-flight rotation Update.
+func (s *cleaningFileStore) cleanupLocked() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cleanErr := cleanupStaleCertFiles(s.certDir, s.prefix); cleanErr != nil {
+		klog.ErrorS(cleanErr, "failed to cleanup stale cert files", "certDir", s.certDir)
+	}
+}
+
 // cleanupStaleCertFiles deletes timestamped cert PEMs in certDir that are not
 // referenced by the current (or in-progress updated) symlink. Symlink files
 // themselves are never removed.
 func cleanupStaleCertFiles(certDir, pairNamePrefix string) error {
+	absCertDir, err := filepath.Abs(certDir)
+	if err != nil {
+		return fmt.Errorf("failed to resolve certificate directory %s: %w", certDir, err)
+	}
+	certDir = absCertDir
+
 	entries, err := os.ReadDir(certDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -64,10 +89,14 @@ func cleanupStaleCertFiles(certDir, pairNamePrefix string) error {
 	keep[filepath.Clean(currentPath)] = struct{}{}
 	keep[filepath.Clean(updatedPath)] = struct{}{}
 
-	if target, ok := resolveSymlinkTarget(currentPath); ok {
+	if target, ok, err := resolveSymlinkTarget(currentPath); err != nil {
+		return fmt.Errorf("failed to inspect current certificate symlink %s: %w", currentPath, err)
+	} else if ok {
 		keep[target] = struct{}{}
 	}
-	if target, ok := resolveSymlinkTarget(updatedPath); ok {
+	if target, ok, err := resolveSymlinkTarget(updatedPath); err != nil {
+		return fmt.Errorf("failed to inspect updated certificate symlink %s: %w", updatedPath, err)
+	} else if ok {
 		keep[target] = struct{}{}
 	}
 
@@ -85,6 +114,10 @@ func cleanupStaleCertFiles(certDir, pairNamePrefix string) error {
 		if qualifier == "current" || qualifier == "updated" {
 			continue
 		}
+		// Only remove pairs named like client-go FileStore timestamped PEMs.
+		if !certTimestampRE.MatchString(qualifier) {
+			continue
+		}
 
 		fullPath := filepath.Clean(filepath.Join(certDir, name))
 		if _, ok := keep[fullPath]; ok {
@@ -99,20 +132,27 @@ func cleanupStaleCertFiles(certDir, pairNamePrefix string) error {
 	return nil
 }
 
-func resolveSymlinkTarget(path string) (string, bool) {
+func resolveSymlinkTarget(path string) (string, bool, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
-		return "", false
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
 	}
 	if fi.Mode()&os.ModeSymlink == 0 {
-		return "", false
+		return "", false, nil
 	}
 	target, err := os.Readlink(path)
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(path), target)
 	}
-	return filepath.Clean(target), true
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", false, err
+	}
+	return filepath.Clean(absTarget), true, nil
 }
