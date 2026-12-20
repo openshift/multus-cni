@@ -149,7 +149,7 @@ func PerNodeK8sClient(nodeName, bootstrapKubeconfigFile string, certDuration tim
 
 	absCertDir, err := filepath.Abs(certDir)
 	if err != nil {
-		return nil, logging.Errorf("failed to resolve certificate directory %s: %v", certDir, err)
+		return nil, fmt.Errorf("failed to resolve certificate directory %s: %w", certDir, err)
 	}
 	fileStore, err := certificate.NewFileStore(certNamePrefix, absCertDir, absCertDir, "", "")
 	if err != nil {

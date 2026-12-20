@@ -117,7 +117,9 @@ func TestCleanupStaleCertFilesRelativeDirAbsoluteSymlink(t *testing.T) {
 		t.Fatalf("getwd: %v", err)
 	}
 	defer func() {
-		_ = os.Chdir(cwd)
+		if err := os.Chdir(cwd); err != nil {
+			t.Errorf("restore working directory to %s: %v", cwd, err)
+		}
 	}()
 	if err := os.Chdir(parent); err != nil {
 		t.Fatalf("chdir: %v", err)
